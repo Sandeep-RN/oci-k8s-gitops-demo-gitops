@@ -45,6 +45,24 @@ kubelet:
         sourceLabels: [__name__, le]
         regex: (csi_operations|storage_operation_duration)_seconds_bucket;(0.25|2.5|15|25|120|600)(\.0)?
 
+alertmanager:
+  alertmanagerSpec:
+    # Silences and the notification log live in /alertmanager. Without a volume
+    # that is an emptyDir, so a restart forgot every silence and could send an
+    # already-notified alert again (demo #280). local-path is a directory on the
+    # node's boot disk: no cloud volume, no cost, and 1Gi is not enforced (the
+    # data is far smaller). It survives pod restarts, not a rebuild of the
+    # cluster. Changing this template later makes the operator delete and
+    # recreate the StatefulSet; the claim itself stays and is not resized.
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 1Gi
+
 prometheus:
   prometheusSpec:
     # Attached to every alert sent to Alertmanager (and to anything federated
