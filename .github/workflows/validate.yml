@@ -316,6 +316,18 @@ jobs:
             echo "::endgroup::"
           done
 
+      # demo #280: without this block Alertmanager silently falls back to an
+      # emptyDir and forgets silences on every restart.
+      - name: Assert Alertmanager keeps its data on a local-path volume
+        run: |
+          set -euo pipefail
+          fail() { echo "FAIL: $*"; exit 1; }
+          f=rendered/k3s-monitoring.yaml
+          am='select(.kind == "Alertmanager") | .spec.storage.volumeClaimTemplate.spec'
+          [ "$(yq "${am} | .storageClassName" "$f")" = "local-path" ] || fail "Alertmanager has no local-path volumeClaimTemplate"
+          [ "$(yq "${am} | .resources.requests.storage" "$f")" = "1Gi" ] || fail "Alertmanager volume request is not 1Gi"
+          echo "ok"
+
       # ADR 0020: both Let's Encrypt issuers exist with the right ACME server, use
       # DNS-01 on Cloudflare with the cloudflare-api-token Secret, and the chart
       # is pinned.
