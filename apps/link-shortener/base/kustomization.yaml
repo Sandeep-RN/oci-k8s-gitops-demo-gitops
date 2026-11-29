@@ -34,4 +34,4 @@ configMapGenerator:
 # CI's tag-bump PR changes newTag to the git SHA. Do not edit it by hand.
 images:
   - name: ghcr.io/sandeep-rn/oci-k8s-gitops-demo-app-backend
-    newTag: 342c4b582e47a5eb94dd395ee64ba1957f56cc7f
+    newTag: 68f6bc06b082dd78b82553048eb01ea316980f02
