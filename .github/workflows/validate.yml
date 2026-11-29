@@ -328,6 +328,21 @@ jobs:
           [ "$(yq "${am} | .resources.requests.storage" "$f")" = "1Gi" ] || fail "Alertmanager volume request is not 1Gi"
           echo "ok"
 
+      # demo #279: without the sleep a rollout can send requests to a pod that has
+      # already stopped accepting them. The grace period must hold the sleep plus
+      # the 15 s shutdown timeout the app image sets, with room for its cleanup.
+      - name: Assert the backend drains before it stops (demo #279)
+        run: |
+          set -euo pipefail
+          fail() { echo "FAIL: $*"; exit 1; }
+          spec=$(kubectl kustomize apps/link-shortener/overlays/k3s |
+            yq 'select(.kind == "Deployment" and .metadata.name == "backend") | .spec.template.spec')
+          sleep_s=$(yq '.containers[] | select(.name == "backend") | .lifecycle.preStop.sleep.seconds' <<<"$spec")
+          grace=$(yq '.terminationGracePeriodSeconds' <<<"$spec")
+          [[ "$sleep_s" =~ ^[0-9]+$ ]] && [ "$sleep_s" -ge 5 ] || fail "backend preStop sleep is '${sleep_s}', want at least 5"
+          [[ "$grace" =~ ^[0-9]+$ ]] && [ "$grace" -ge $((sleep_s + 20)) ] || fail "grace period '${grace}' is under preStop + 20"
+          echo "ok: preStop ${sleep_s}s, grace ${grace}s"
+
       # ADR 0020: both Let's Encrypt issuers exist with the right ACME server, use
       # DNS-01 on Cloudflare with the cloudflare-api-token Secret, and the chart
       # is pinned.
