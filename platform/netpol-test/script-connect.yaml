@@ -1,0 +1,35 @@
+# mode=connect: every address in TARGETS must accept a TCP connection.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: connect
+spec:
+  template:
+    spec:
+      containers:
+        - name: probe
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -u
+              : "${TARGETS:?}"
+              # A new pod's address reaches the policy rules a moment after it
+              # starts. Wait first, so the result is judged by the rules and not
+              # by the gap before them.
+              sleep 15
+              checked=0
+              for target in $TARGETS; do
+                ok=
+                for i in $(seq 1 10); do
+                  if out=$(/agnhost connect --timeout=3s "$target" 2>&1); then ok=1; break; fi
+                  echo "$(date -u +%T) try $i: $target: $out"
+                  sleep 3
+                done
+                [ -n "$ok" ] || { echo "FAIL: $target unreachable"; exit 1; }
+                echo "$(date -u +%T) reached $target (try $i)"
+                checked=$((checked + 1))
+              done
+              # A blank TARGETS would skip the loop and look like a pass.
+              [ "$checked" -gt 0 ] || { echo "FAIL: no targets"; exit 1; }
+              echo "PASS: $checked target(s) reachable"

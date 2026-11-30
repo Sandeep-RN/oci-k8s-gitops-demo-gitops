@@ -1,0 +1,75 @@
+# Wave 0, like the servers: the rules exist before any Job starts.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: netpol-test-a
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: server-from-allowed
+  namespace: netpol-test-a
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: netpol-server }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # Same namespace.
+        - podSelector:
+            matchLabels: { netpol-test/role: allowed }
+        # Namespace b AND the label: both selectors in ONE list item. As two
+        # items this would read "any pod in b, OR the label" and t06 would fail.
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: netpol-test-b }
+          podSelector:
+            matchLabels: { netpol-test/role: allowed }
+      ports: [{ protocol: TCP, port: 8080 }]
+---
+# Namespace b has no ingress policy on purpose: the "open" server must be
+# refusable only by the CLIENT's egress policy, or t07 would prove nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-dns-only
+  namespace: netpol-test-b
+spec:
+  podSelector:
+    matchLabels: { netpol-test/egress: dns-only }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+---
+# The rule the assistant's agent would need for the API server (design D6): the
+# API server is the node's own address, which no pod selector matches, so it is
+# written as the private ranges on 6443, with no node address in Git.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-dns-and-apiserver
+  namespace: netpol-test-b
+spec:
+  podSelector:
+    matchLabels: { netpol-test/egress: dns-and-apiserver }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to:
+        - ipBlock: { cidr: 10.0.0.0/8 }
+        - ipBlock: { cidr: 172.16.0.0/12 }
+        - ipBlock: { cidr: 192.168.0.0/16 }
+      ports: [{ protocol: TCP, port: 6443 }]

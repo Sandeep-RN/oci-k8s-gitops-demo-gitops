@@ -1,0 +1,57 @@
+# mode=denied: TARGET must be REFUSED, while CONTROL (an address this pod IS
+# allowed to reach) works both before and after. So a DNS error, a pod with no
+# network, or a broken script cannot look like a denial.
+#
+# A timeout is NOT accepted: a slow or overloaded target times out too. k3s's
+# policy controller rejects blocked connections (measured on the same k3s
+# version before this was merged), so REFUSED is what a real denial looks like.
+#
+# What this cannot see on its own: a target that is down also answers REFUSED.
+# The witness (t13) watches every denied target for that.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: denied
+spec:
+  # Shorter than the witness's 120 s watch: this Job cannot still be trying
+  # after the witness stopped watching.
+  activeDeadlineSeconds: 100
+  template:
+    spec:
+      containers:
+        - name: probe
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -u
+              : "${CONTROL:?}" "${TARGET:?}"
+              control() {
+                for i in $(seq 1 4); do
+                  if out=$(/agnhost connect --timeout=3s "$CONTROL" 2>&1); then
+                    echo "$(date -u +%T) control $1: reached $CONTROL (try $i)"; return 0
+                  fi
+                  echo "$(date -u +%T) control $1, try $i: $CONTROL: $out"
+                  sleep 2
+                done
+                echo "FAIL: control $CONTROL unreachable $1 the denial tries"; exit 1
+              }
+              # A brand-new pod may slip through before its rules exist. 30 s also
+              # lets the witness start watching first, even if its pod is slower
+              # to start than this one.
+              sleep 30
+              control before
+              for i in 1 2 3; do
+                if out=$(/agnhost connect --timeout=3s "$TARGET" 2>&1); then
+                  echo "FAIL: reached $TARGET on try $i"; exit 1
+                fi
+                # The WHOLE output must be this one word. "TIMEOUT", "DNS: ...",
+                # "OTHER: ...", "UNKNOWN: ..." or a shell error is not a denial.
+                case "$out" in
+                  REFUSED) echo "$(date -u +%T) try $i: $TARGET denied: $out" ;;
+                  *) echo "FAIL: $TARGET did not answer REFUSED: $out"; exit 1 ;;
+                esac
+                sleep 2
+              done
+              control after
+              echo "PASS: $TARGET denied 3 of 3"

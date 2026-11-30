@@ -1,0 +1,101 @@
+# Two identical TCP targets. The kubelet probes them every 2 s: on "server" that
+# also shows whether node-local probes pass under default-deny (if they do not,
+# it never becomes Ready and the sync stops before wave 1).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server
+  namespace: netpol-test-a
+spec:
+  replicas: 1
+  # Blocked probes show as Degraded after 2 minutes, not after the default 10.
+  progressDeadlineSeconds: 120
+  selector:
+    matchLabels: { app.kubernetes.io/name: netpol-server }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: netpol-server }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: netexec
+          image: agnhost
+          args: [netexec, --http-port=8080, --udp-port=-1]
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            tcpSocket: { port: 8080 }
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket: { port: 8080 }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server
+  namespace: netpol-test-a
+spec:
+  selector: { app.kubernetes.io/name: netpol-server }
+  ports: [{ port: 8080, targetPort: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: open
+  namespace: netpol-test-b
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 120
+  selector:
+    matchLabels: { app.kubernetes.io/name: netpol-open }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: netpol-open }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: netexec
+          image: agnhost
+          args: [netexec, --http-port=8080, --udp-port=-1]
+          ports: [{ containerPort: 8080 }]
+          readinessProbe:
+            tcpSocket: { port: 8080 }
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket: { port: 8080 }
+            periodSeconds: 2
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: open
+  namespace: netpol-test-b
+spec:
+  selector: { app.kubernetes.io/name: netpol-open }
+  ports: [{ port: 8080, targetPort: 8080 }]
