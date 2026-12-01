@@ -77,6 +77,10 @@ object an app renders (CRDs and Helm hooks included) against its project. So:
 
 - **A chart upgrade adds a kind or namespace:** change the project file and its
   copy in `validate.yml` in the same pull request.
+- **`platform` also lists kinds no manifest may ship** (Pod, ReplicaSet,
+  StatefulSet, ControllerRevision, PersistentVolumeClaim): controllers create
+  them, and Argo CD hides a child object, and its logs, unless the project allows
+  its kind. CI refuses them in a platform app; Argo CD itself would not.
 - **Moving an app to `platform`:** change `spec.project` and delete the app's name
   from `NOT_YET_MOVED` in `validate.yml`. Change nothing else in the Application:
   a different destination or path makes Argo CD prune what it deployed before,

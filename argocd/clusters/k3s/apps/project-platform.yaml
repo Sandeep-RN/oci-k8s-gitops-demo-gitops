@@ -97,3 +97,18 @@ spec:
       kind: Alertmanager
     - group: helm.cattle.io
       kind: HelmChartConfig
+    # View-only: controllers create these (from a Deployment, DaemonSet, StatefulSet,
+    # Prometheus or Alertmanager), and Argo CD hides a child from an app's resource
+    # tree, with its logs, unless the project allows its kind. No manifest may ship
+    # them: CI refuses them in a platform app's render. Argo CD itself would accept
+    # one. EndpointSlice is not listed: Argo CD's own resource exclusions hide it.
+    - group: ""
+      kind: Pod
+    - group: ""
+      kind: PersistentVolumeClaim
+    - group: apps
+      kind: ReplicaSet
+    - group: apps
+      kind: StatefulSet
+    - group: apps
+      kind: ControllerRevision
