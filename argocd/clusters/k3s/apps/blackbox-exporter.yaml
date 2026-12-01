@@ -7,8 +7,8 @@ metadata:
   name: blackbox-exporter
   namespace: argocd
 spec:
-  # "default", not "demo": it deploys into the monitoring namespace.
-  project: default
+  # Platform project (demo #282), not "demo": it deploys into the monitoring namespace.
+  project: platform
   sources:
     - repoURL: https://prometheus-community.github.io/helm-charts
       chart: prometheus-blackbox-exporter
