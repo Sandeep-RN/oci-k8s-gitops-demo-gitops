@@ -9,8 +9,8 @@ metadata:
     # After the cert-manager app (wave -1): ClusterIssuer needs its CRDs.
     argocd.argoproj.io/sync-wave: "0"
 spec:
-  # "default", not "demo": ClusterIssuer is cluster-scoped.
-  project: default
+  # Platform project (demo #282), not "demo": ClusterIssuer is cluster-scoped.
+  project: platform
   source:
     repoURL: https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
     targetRevision: main
