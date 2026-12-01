@@ -80,6 +80,10 @@ jobs:
           # value files ArgoCD uses ($values/ points at this repo), so a bad
           # values file fails here rather than at sync time. The output is kept
           # in rendered/<cluster>-<app>.yaml for the checks in later steps.
+          # As ArgoCD does: CRDs from the chart's crds/ folder are included (the
+          # project check must see them, demo #282), the cluster's version is
+          # passed to charts that branch on it, and test hooks (never applied by
+          # ArgoCD) are left out.
           mkdir -p rendered
           for app in argocd/clusters/*/apps/*.yaml; do
             cluster=$(basename "$(dirname "$(dirname "$app")")")
@@ -94,9 +98,318 @@ jobs:
               ./helm template "$(q .helm.releaseName)" "$(q .chart)" \
                 --repo "$(q .repoURL)" --version "$(q .targetRevision)" \
                 --namespace "$(yq .spec.destination.namespace "$app")" "${values[@]}" \
+                --include-crds --skip-tests --kube-version "${K8S_VERSION}" \
                 | tee "rendered/${cluster}-$(basename "$app" .yaml).yaml" | kc -
               echo "::endgroup::"
             done
+          done
+
+      # Demo #282: which AppProject each Application runs in, what each project
+      # allows, and that everything an app renders is permitted by it. ArgoCD
+      # would refuse at sync time; this refuses at review. The pins are inline on
+      # purpose: a project can't be loosened without also editing this workflow,
+      # in the same visible pull request.
+      #
+      # Limit: whether a kind is cluster-scoped comes from the list below and from
+      # the CRDs rendered here. A cluster-scoped custom kind whose CRD is not in
+      # this repo (k3s's own) would count as namespaced here; ArgoCD still knows
+      # its real scope.
+      - name: Assert Argo CD projects and what each app may deploy (demo 282)
+        env:
+          # Platform apps still in `default`. The pull request that changes an
+          # app's spec.project also deletes its name here, so a moved app cannot
+          # drift back. Their objects are already checked against `platform`.
+          NOT_YET_MOVED: >-
+            blackbox-exporter cert-manager cert-manager-issuers external-dns
+            monitoring oncall-assistant-guardrails sealed-secrets traefik-config
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+          # Exact line in a list. A here-string, never a pipe (demo #299).
+          in_list() { grep -qxF -- "$1" <<<"$2"; }
+          repo=https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
+          server=https://kubernetes.default.svc
+          dir=argocd/clusters/k3s/apps
+          work=$(mktemp -d)
+
+          # --- The folder the root app applies -----------------------------------
+          clusters=(argocd/clusters/*/)
+          [ "${clusters[*]}" = "argocd/clusters/k3s/" ] || fail "expected only argocd/clusters/k3s/: pin a new cluster's projects here first (found: ${clusters[*]})"
+          # The root also applies .yml and .json files, which no check here reads.
+          odd=$(find "$dir" -mindepth 1 \( ! -type f -o -name '.*' -o ! -name '*.yaml' \))
+          [ -z "$odd" ] || fail "only plain .yaml files may be in ${dir}: ${odd}"
+          # One Application or AppProject per file. Anything else (an ApplicationSet,
+          # a second document) could create apps these checks never see.
+          for f in "$dir"/*.yaml; do
+            kinds=$(yq -N 'select(. != null) | (.apiVersion // "none") + " " + (.kind // "none")' "$f")
+            case "$kinds" in
+              "argoproj.io/v1alpha1 Application" | "argoproj.io/v1alpha1 AppProject") ;;
+              *) fail "${f}: must hold exactly one Application or AppProject, found: ${kinds:-nothing}" ;;
+            esac
+          done
+          # Argo CD's own app runs in `default`; its folder must not add apps or projects.
+          install=$(kubectl kustomize argocd/install)
+          # In yq, == with a * is a wildcard match: any argoproj.io version.
+          extra=$(yq -N 'select(.apiVersion == "argoproj.io/*") | .kind + "/" + .metadata.name' <<<"$install")
+          [ -z "$extra" ] || fail "argocd/install must not ship Argo CD apps or projects: ${extra}"
+
+          # --- The projects, pinned whole ----------------------------------------
+          # No other AppProject may exist. `default` is Argo CD's built-in one and
+          # is not in Git.
+          cat >"${work}/pins.yaml" <<'EOF'
+          apiVersion: argoproj.io/v1alpha1
+          kind: AppProject
+          metadata:
+            name: demo
+            namespace: argocd
+            annotations:
+              argocd.argoproj.io/sync-wave: "-1"
+          spec:
+            description: Link shortener demo workloads
+            sourceRepos:
+              - https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
+            destinations:
+              - {server: https://kubernetes.default.svc, namespace: link-shortener}
+            clusterResourceWhitelist:
+              - {group: "", kind: Namespace}
+          ---
+          apiVersion: argoproj.io/v1alpha1
+          kind: AppProject
+          metadata:
+            name: oncall
+            namespace: argocd
+            annotations:
+              argocd.argoproj.io/sync-wave: "-1"
+          spec:
+            description: On-call assistant tenant (own namespace, platform-owned cap)
+            sourceRepos:
+              - https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
+            destinations:
+              - {server: https://kubernetes.default.svc, namespace: oncall-assistant}
+            clusterResourceWhitelist: []
+            namespaceResourceBlacklist:
+              - {group: "", kind: ResourceQuota}
+              - {group: "", kind: LimitRange}
+          ---
+          apiVersion: argoproj.io/v1alpha1
+          kind: AppProject
+          metadata:
+            name: platform
+            namespace: argocd
+            annotations:
+              argocd.argoproj.io/sync-wave: "-2"
+          spec:
+            description: Platform components (controllers, edge config, tenant guardrails)
+            sourceRepos:
+              - https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
+              - https://prometheus-community.github.io/helm-charts
+              - https://charts.jetstack.io
+              - https://kubernetes-sigs.github.io/external-dns/
+            destinations:
+              - {server: https://kubernetes.default.svc, namespace: cert-manager}
+              - {server: https://kubernetes.default.svc, namespace: external-dns}
+              - {server: https://kubernetes.default.svc, namespace: monitoring}
+              - {server: https://kubernetes.default.svc, namespace: kube-system}
+              - {server: https://kubernetes.default.svc, namespace: oncall-assistant}
+            clusterResourceWhitelist:
+              - {group: apiextensions.k8s.io, kind: CustomResourceDefinition}
+              - {group: rbac.authorization.k8s.io, kind: ClusterRole}
+              - {group: rbac.authorization.k8s.io, kind: ClusterRoleBinding}
+              - {group: admissionregistration.k8s.io, kind: MutatingWebhookConfiguration}
+              - {group: admissionregistration.k8s.io, kind: ValidatingWebhookConfiguration}
+              - {group: "", kind: Namespace}
+              - {group: cert-manager.io, kind: ClusterIssuer}
+              - {group: scheduling.k8s.io, kind: PriorityClass}
+            namespaceResourceWhitelist:
+              - {group: "", kind: ConfigMap}
+              - {group: "", kind: Secret}
+              - {group: "", kind: Service}
+              - {group: "", kind: ServiceAccount}
+              - {group: "", kind: ResourceQuota}
+              - {group: "", kind: LimitRange}
+              - {group: apps, kind: Deployment}
+              - {group: apps, kind: DaemonSet}
+              - {group: batch, kind: Job}
+              - {group: rbac.authorization.k8s.io, kind: Role}
+              - {group: rbac.authorization.k8s.io, kind: RoleBinding}
+              - {group: bitnami.com, kind: SealedSecret}
+              - {group: monitoring.coreos.com, kind: ServiceMonitor}
+              - {group: monitoring.coreos.com, kind: PrometheusRule}
+              - {group: monitoring.coreos.com, kind: Prometheus}
+              - {group: monitoring.coreos.com, kind: Alertmanager}
+              - {group: helm.cattle.io, kind: HelmChartConfig}
+          EOF
+          names=$(yq -N 'select(.kind == "AppProject") | .metadata.name' "$dir"/*.yaml | sort)
+          [ "$names" = "$(printf 'demo\noncall\nplatform')" ] || fail "the AppProjects must be exactly demo, oncall and platform, one file each; found: ${names//$'\n'/ }"
+          # One line of JSON with sorted keys: comments and key order don't matter,
+          # every value and the order of list entries do.
+          canon() { yq -N -o=json -I=0 "select(.kind == \"AppProject\" and .metadata.name == \"$1\") | sort_keys(..)" "${@:2}"; }
+          for p in demo oncall platform; do
+            want=$(canon "$p" "${work}/pins.yaml")
+            have=$(canon "$p" "$dir"/*.yaml)
+            [ -n "$want" ] || fail "no pin for AppProject ${p}"
+            if [ "$have" != "$want" ]; then
+              diff <(yq -p=json -o=yaml <<<"$want") <(yq -p=json -o=yaml <<<"$have") || true
+              fail "AppProject ${p} differs from its pin in validate.yml (left: pin, right: file)"
+            fi
+          done
+          # Holds even if someone edits the file and the pin together.
+          listed=$(yq -N 'select(.metadata.name == "platform") | .spec | (.clusterResourceWhitelist + .namespaceResourceWhitelist) | .[] | .group + "/" + .kind' "${work}/pins.yaml")
+          if grep -qE '^argoproj\.io/|\*' <<<"$listed"; then fail "AppProject platform: no argoproj.io kind and no wildcard"; fi
+
+          # --- Which project each Application may name ---------------------------
+          apps=()
+          for f in "$dir"/*.yaml; do
+            [ "$(yq '.kind' "$f")" = "Application" ] || continue
+            name=$(yq '.metadata.name' "$f")
+            # Also makes names unique, and is what the render step assumes.
+            [ "$f" = "${dir}/${name}.yaml" ] || fail "${f}: an Application's file must be named after it (${name}.yaml)"
+            apps+=("$name")
+          done
+          [ ${#apps[@]} -gt 0 ] || fail "no Applications in ${dir}"
+          known=$(printf '%s\n' "${apps[@]}")
+          pending=$(tr -s ' ' '\n' <<<"$NOT_YET_MOVED")
+          while read -r name; do
+            [ -z "$name" ] || in_list "$name" "$known" || fail "NOT_YET_MOVED names '${name}', which is not an Application"
+          done <<<"$pending"
+
+          # --- Render the path sources (the render step did the charts) ----------
+          for name in "${apps[@]}"; do
+            [ "$name" != "argocd" ] || continue
+            f="${dir}/${name}.yaml"
+            i=0
+            while read -r path; do
+              [ -n "$path" ] || continue
+              # ArgoCD merges these override files into the source; this would not.
+              [ -z "$(find "$path" -maxdepth 1 -name '.argocd-source*')" ] || fail "${path}: .argocd-source override files are not allowed"
+              # ArgoCD would render a folder with a Chart.yaml as a Helm chart.
+              [ ! -e "${path}/Chart.yaml" ] || fail "${path}: a path source must be a kustomization, not a Helm chart"
+              kubectl kustomize "$path" >"${work}/${name}.path${i}.yaml"
+              i=$((i + 1))
+            done < <(yq '(.spec.sources // [.spec.source]) | .[] | select(has("path")) | .path' "$f")
+          done
+
+          # Built-in cluster-scoped kinds, plus the cluster-scoped CRDs seen here.
+          cluster_scoped="/Namespace
+          /Node
+          /PersistentVolume
+          admissionregistration.k8s.io/MutatingAdmissionPolicy
+          admissionregistration.k8s.io/MutatingAdmissionPolicyBinding
+          admissionregistration.k8s.io/MutatingWebhookConfiguration
+          admissionregistration.k8s.io/ValidatingAdmissionPolicy
+          admissionregistration.k8s.io/ValidatingAdmissionPolicyBinding
+          admissionregistration.k8s.io/ValidatingWebhookConfiguration
+          apiextensions.k8s.io/CustomResourceDefinition
+          apiregistration.k8s.io/APIService
+          certificates.k8s.io/CertificateSigningRequest
+          certificates.k8s.io/ClusterTrustBundle
+          flowcontrol.apiserver.k8s.io/FlowSchema
+          flowcontrol.apiserver.k8s.io/PriorityLevelConfiguration
+          networking.k8s.io/IPAddress
+          networking.k8s.io/IngressClass
+          networking.k8s.io/ServiceCIDR
+          node.k8s.io/RuntimeClass
+          rbac.authorization.k8s.io/ClusterRole
+          rbac.authorization.k8s.io/ClusterRoleBinding
+          resource.k8s.io/DeviceClass
+          resource.k8s.io/ResourceSlice
+          scheduling.k8s.io/PriorityClass
+          storage.k8s.io/CSIDriver
+          storage.k8s.io/CSINode
+          storage.k8s.io/StorageClass
+          storage.k8s.io/VolumeAttachment
+          storage.k8s.io/VolumeAttributesClass"
+          crd_scoped=$(yq -N 'select(.kind == "CustomResourceDefinition" and .spec.scope == "Cluster") | .spec.group + "/" + .spec.names.kind' rendered/k3s-*.yaml "$work"/*.path*.yaml)
+          cluster_scoped+=$'\n'"$crd_scoped"
+
+          # --- Every Application against its project -----------------------------
+          for name in "${apps[@]}"; do
+            f="${dir}/${name}.yaml"
+            project=$(yq '.spec.project' "$f")
+            if [ "$name" = "argocd" ]; then
+              # Stays in the open project (it writes Argo CD's own RBAC), so what
+              # it may deploy is pinned here instead.
+              got=$(yq '[.spec.project, (.spec.source | keys | sort | join(",")), .spec.source.repoURL, .spec.source.targetRevision, .spec.source.path, .spec.destination.server, .spec.destination.namespace, (.spec | has("sources") | tostring)] | join(" ")' "$f")
+              [ "$got" = "default path,repoURL,targetRevision ${repo} main argocd/install ${server} argocd false" ] || fail "${f}: project, source or destination differs from the pin"
+              continue
+            fi
+
+            if in_list "$name" "$pending"; then
+              [ "$project" = "default" ] || fail "${f}: project is '${project}', but ${name} is still in NOT_YET_MOVED: delete it there"
+              check=platform
+            else
+              case "$project" in
+                demo | oncall | platform) check=$project ;;
+                *) fail "${f}: project '${project}' is not allowed (demo, oncall or platform; only argocd stays in default)" ;;
+              esac
+            fi
+            q() { yq -N "select(.kind == \"AppProject\" and .metadata.name == \"${check}\") | .spec | $1" "$dir"/*.yaml; }
+            repos=$(q '.sourceRepos[]')
+            namespaces=$(q ".destinations[] | select(.server == \"${server}\") | .namespace")
+            cluster_ok=$(q '.clusterResourceWhitelist[]? | .group + "/" + .kind')
+            ns_ok=$(q '.namespaceResourceWhitelist[]? | .group + "/" + .kind')
+            ns_no=$(q '.namespaceResourceBlacklist[]? | .group + "/" + .kind')
+
+            dest=$(yq '.spec.destination.namespace' "$f")
+            [ "$(yq '.spec.destination | keys | sort | join(",")' "$f")" = "namespace,server" ] || fail "${f}: destination must be exactly server and namespace"
+            [ "$(yq '.spec.destination.server' "$f")" = "$server" ] || fail "${f}: destination server must be the local cluster"
+            in_list "$dest" "$namespaces" || fail "${f}: project ${check} does not allow destination namespace ${dest}"
+
+            # Only the source forms this check renders the way ArgoCD does. Anything
+            # else (helm parameters, kustomize overrides) would deploy unchecked.
+            [ "$(yq '.spec | (has("source") != has("sources")) and (has("sourceHydrator") | not)' "$f")" = "true" ] || fail "${f}: set exactly one of source and sources, and no sourceHydrator"
+            all='(.spec.sources // [.spec.source]) | .[]'
+            bad=$(yq "${all} | keys | .[] | select(. != \"repoURL\" and . != \"targetRevision\" and . != \"path\" and . != \"ref\" and . != \"chart\" and . != \"helm\")" "$f")
+            [ -z "$bad" ] || fail "${f}: source field not covered by this check: ${bad//$'\n'/ }"
+            bad=$(yq "${all} | select(has(\"helm\")) | .helm | keys | .[] | select(. != \"releaseName\" and . != \"valueFiles\")" "$f")
+            [ -z "$bad" ] || fail "${f}: helm field not covered by this check: ${bad//$'\n'/ }"
+            bad=$(yq "${all} | .helm.valueFiles[]?" "$f")
+            while read -r v; do
+              [ -z "$v" ] || [[ $v == '$values/'* ]] || fail "${f}: value file must come from this repo (\$values/...): ${v}"
+            done <<<"$bad"
+            while read -r url; do
+              in_list "$url" "$repos" || fail "${f}: project ${check} does not allow source repository ${url}"
+            done < <(yq "${all} | .repoURL" "$f")
+            # Chart sources: at most one (the render step keeps one file per app),
+            # listed under `sources`, where that step looks.
+            charts=$(yq "[${all} | select(has(\"chart\"))] | length" "$f")
+            [ "$charts" -le 1 ] || fail "${f}: more than one chart source"
+            if [ "$charts" -eq 1 ]; then
+              [ "$(yq '.spec | has("sources")' "$f")" = "true" ] || fail "${f}: a chart source must be listed under sources"
+              bad=$(yq "${all} | select(has(\"chart\") and (has(\"path\") or has(\"ref\"))) | .chart" "$f")
+              [ -z "$bad" ] || fail "${f}: a chart source cannot also have path or ref"
+            fi
+            # Git sources: this repo at main, which is what is checked out here.
+            bad=$(yq "${all} | select(has(\"chart\") | not) | select(.repoURL != \"${repo}\" or .targetRevision != \"main\" or ((has(\"path\") or has(\"ref\")) | not) or (.ref // \"values\") != \"values\") | .repoURL" "$f")
+            [ -z "$bad" ] || fail "${f}: a git source must be this repo at main, with a path or ref: values"
+
+            files=("$work/${name}".path*.yaml)
+            if [ "$charts" -eq 1 ]; then files+=("rendered/k3s-${name}.yaml"); fi
+            [ ${#files[@]} -gt 0 ] || fail "${f}: nothing to render"
+            total=0
+            for out in "${files[@]}"; do
+              rows=$(yq -N 'select(. != null) | (.apiVersion // "") + "|" + (.kind // "") + "|" + (.metadata.namespace // "") + "|" + (.metadata.name // "")' "$out")
+              # An empty render would pass every check below.
+              [ -n "$rows" ] || fail "${f}: ${out} renders no object"
+              while IFS='|' read -r av kind ons oname; do
+                [ -n "$av" ] && [ -n "$kind" ] && [ "$kind" != "List" ] || fail "${f}: ${out} holds an object this check cannot judge (apiVersion '${av}', kind '${kind}')"
+                group=""
+                if [[ $av == */* ]]; then group=${av%/*}; fi
+                gk="${group}/${kind}"
+                if in_list "$gk" "$cluster_scoped"; then
+                  in_list "$gk" "$cluster_ok" || fail "${name}: project ${check} does not allow cluster-scoped ${gk} (${oname})"
+                else
+                  ns=${ons:-$dest}
+                  in_list "$ns" "$namespaces" || fail "${name}: project ${check} does not allow namespace ${ns} (${gk} ${oname})"
+                  # As in ArgoCD: an empty whitelist allows every namespaced kind.
+                  [ -z "$ns_ok" ] || in_list "$gk" "$ns_ok" || fail "${name}: project ${check} does not allow ${gk} (${oname} in ${ns})"
+                  if in_list "$gk" "$ns_no"; then fail "${name}: project ${check} forbids ${gk} (${oname})"; fi
+                fi
+                total=$((total + 1))
+              done <<<"$rows"
+            done
+            echo "ok: ${name} (project ${project}, checked against ${check}): ${total} objects"
           done
 
       # The edge panel (demo #92) must query the Traefik series, or it would
@@ -143,9 +456,10 @@ jobs:
           yq "${hcc} | .spec.valuesContent" <<<"$objs" > k3s-traefik-values.yaml
           [ -s k3s-traefik-values.yaml ] || fail "${dir}: empty valuesContent"
 
-          # Rendered next to the Argo apps' output, but this is k3s's bundled chart, not an Application.
+          # Rendered next to the Argo apps' output, but this is k3s's bundled chart,
+          # not an Application: the name must not look like rendered/<cluster>-<app>.
           mkdir -p rendered
-          f=rendered/k3s-traefik-config.yaml
+          f=rendered/bundled-traefik.yaml
           ./helm template traefik k3s-traefik.tgz --namespace kube-system \
             -f "${dir}/k3s-default-values.yaml" -f k3s-traefik-values.yaml \
             | tee "$f" | ./kubeconform -strict -summary -kubernetes-version "${K8S_VERSION}" -
@@ -439,8 +753,10 @@ jobs:
             [ -z "$bad" ] || fail "${app}: the tenant's folder must not ship its own guardrails: ${bad}"
           done
           # The platform's own Application is the only one that may carry them, and
-          # it must not run in the tenant's project (that would let it be loosened).
-          [ "$(yq '.spec.project' argocd/clusters/k3s/apps/oncall-assistant-guardrails.yaml)" = "default" ] || fail "oncall-assistant-guardrails must be in project default"
+          # it must not run in a workload project (that would let the tenant loosen
+          # them). Which of the two it names today is checked by the project step.
+          gp=$(yq '.spec.project' argocd/clusters/k3s/apps/oncall-assistant-guardrails.yaml)
+          [ "$gp" = "default" ] || [ "$gp" = "platform" ] || fail "oncall-assistant-guardrails must be a platform app (project default or platform), not '${gp}'"
           echo "ok"
 
       # ADR 0025, demo #195: the tenant's own workloads. The quota refuses what

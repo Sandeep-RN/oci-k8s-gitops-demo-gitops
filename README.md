@@ -63,6 +63,27 @@ tests/prometheus/              promtool unit tests for the alert rules (run in C
 .github/workflows/             validate (kubeconform, Helm render, promtool, amtool), gitleaks
 ```
 
+## Argo CD projects
+
+An AppProject limits which repositories, namespaces and kinds an Application may
+use: `demo` (the link shortener), `oncall` (the assistant) and `platform`
+(controllers, edge config, the tenant's guardrails). Only the root and Argo CD's
+own Application stay in the unrestricted `default`. The other platform apps are
+moving into `platform` one at a time (demo
+[#282](https://github.com/Sandeep-RN/oci-k8s-gitops-demo/issues/282)).
+
+The `validate` workflow pins all three projects, allows no other, and checks every
+object an app renders (CRDs and Helm hooks included) against its project. So:
+
+- **A chart upgrade adds a kind or namespace:** change the project file and its
+  copy in `validate.yml` in the same pull request.
+- **Moving an app to `platform`:** change `spec.project` and delete the app's name
+  from `NOT_YET_MOVED` in `validate.yml`. Change nothing else in the Application:
+  a different destination or path makes Argo CD prune what it deployed before,
+  and a new name replaces the Application. To undo, revert the pull request.
+- **A new app:** its file is `argocd/clusters/k3s/apps/<name>.yaml` and it names
+  one of the three projects.
+
 ## Bootstrap a cluster (the only manual kubectl, once per cluster)
 
 Restore the Sealed Secrets keys **first**: a controller that starts without
