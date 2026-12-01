@@ -239,6 +239,11 @@ jobs:
               - {group: monitoring.coreos.com, kind: Prometheus}
               - {group: monitoring.coreos.com, kind: Alertmanager}
               - {group: helm.cattle.io, kind: HelmChartConfig}
+              - {group: "", kind: Pod}
+              - {group: "", kind: PersistentVolumeClaim}
+              - {group: apps, kind: ReplicaSet}
+              - {group: apps, kind: StatefulSet}
+              - {group: apps, kind: ControllerRevision}
           EOF
           names=$(yq -N 'select(.kind == "AppProject") | .metadata.name' "$dir"/*.yaml | sort)
           [ "$names" = "$(printf 'demo\noncall\nplatform')" ] || fail "the AppProjects must be exactly demo, oncall and platform, one file each; found: ${names//$'\n'/ }"
@@ -323,6 +328,15 @@ jobs:
           crd_scoped=$(yq -N 'select(.kind == "CustomResourceDefinition" and .spec.scope == "Cluster") | .spec.group + "/" + .spec.names.kind' rendered/k3s-*.yaml "$work"/*.path*.yaml)
           cluster_scoped+=$'\n'"$crd_scoped"
 
+          # Project `platform` allows these only so ArgoCD shows what controllers
+          # create (it hides a child whose kind the project refuses). No platform
+          # manifest may ship one.
+          view_only="/Pod
+          /PersistentVolumeClaim
+          apps/ReplicaSet
+          apps/StatefulSet
+          apps/ControllerRevision"
+
           # --- Every Application against its project -----------------------------
           for name in "${apps[@]}"; do
             f="${dir}/${name}.yaml"
@@ -348,6 +362,7 @@ jobs:
             repos=$(q '.sourceRepos[]')
             namespaces=$(q ".destinations[] | select(.server == \"${server}\") | .namespace")
             cluster_ok=$(q '.clusterResourceWhitelist[]? | .group + "/" + .kind')
+            ns_listed=$(q 'has("namespaceResourceWhitelist")')
             ns_ok=$(q '.namespaceResourceWhitelist[]? | .group + "/" + .kind')
             ns_no=$(q '.namespaceResourceBlacklist[]? | .group + "/" + .kind')
 
@@ -402,9 +417,13 @@ jobs:
                 else
                   ns=${ons:-$dest}
                   in_list "$ns" "$namespaces" || fail "${name}: project ${check} does not allow namespace ${ns} (${gk} ${oname})"
-                  # As in ArgoCD: an empty whitelist allows every namespaced kind.
-                  [ -z "$ns_ok" ] || in_list "$gk" "$ns_ok" || fail "${name}: project ${check} does not allow ${gk} (${oname} in ${ns})"
+                  # As in ArgoCD: with no whitelist at all every namespaced kind is
+                  # allowed; an explicit empty one allows none.
+                  [ "$ns_listed" = "false" ] || in_list "$gk" "$ns_ok" || fail "${name}: project ${check} does not allow ${gk} (${oname} in ${ns})"
                   if in_list "$gk" "$ns_no"; then fail "${name}: project ${check} forbids ${gk} (${oname})"; fi
+                  if [ "$check" = "platform" ] && in_list "$gk" "$view_only"; then
+                    fail "${name}: a platform app must not ship ${gk} (${oname}): the project allows it only so ArgoCD can show it"
+                  fi
                 fi
                 total=$((total + 1))
               done <<<"$rows"
