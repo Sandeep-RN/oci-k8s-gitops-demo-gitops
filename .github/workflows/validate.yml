@@ -107,7 +107,11 @@ jobs:
           set -euo pipefail
           fail() { echo "FAIL: $*"; exit 1; }
           dash=apps/link-shortener/base/dashboards/slo-redirect.json
-          yq '.panels[].targets[]?.expr' "$dash" | grep -q 'traefik_entrypoint_requests_total' || fail "${dash}: no panel queries traefik_entrypoint_requests_total"
+          # Never pipe into `grep -q` under pipefail (demo #299): grep exits at the
+          # first match, the writer can then die on SIGPIPE, and a match reads as a
+          # failure (inside `if`, as "nothing found"). Capture first, then grep.
+          exprs=$(yq '.panels[].targets[]?.expr' "$dash")
+          grep -q 'traefik_entrypoint_requests_total' <<<"$exprs" || fail "${dash}: no panel queries traefik_entrypoint_requests_total"
 
       # ADR 0022: on k3s, Traefik is the chart k3s ships, configured by the
       # HelmChartConfig in edge/traefik-k3s. Its values are a string, so no
@@ -187,7 +191,9 @@ jobs:
           grep -qx -- '--metrics.prometheus=true' <<<"$args" || fail "Prometheus metrics are off"
           msvc='select(.kind == "Service" and .metadata.name == "traefik-metrics")'
           [ "$(yq "${msvc} | .spec.type" "$f")" = "ClusterIP" ] || fail "traefik-metrics Service is missing or not ClusterIP"
-          if yq "${svc} | .spec.ports[].port" "$f" | grep -qx 9100; then fail "metrics port 9100 is on the public Service"; fi
+          # Captured first: through a pipe, SIGPIPE would make this check pass (demo #299).
+          ports=$(yq "${svc} | .spec.ports[].port" "$f")
+          if grep -qx 9100 <<<"$ports"; then fail "metrics port 9100 is on the public Service"; fi
           [ -z "$(yq 'select(.kind == "ServiceMonitor") | .metadata.name' "$f")" ] || fail "the chart must not render a ServiceMonitor"
           sm='select(.kind == "ServiceMonitor" and .metadata.name == "traefik")'
           [ "$(yq "${sm} | .metadata.namespace" <<<"$objs")" = "kube-system" ] || fail "${dir}: no ServiceMonitor traefik in kube-system"
@@ -239,8 +245,8 @@ jobs:
             n=$(yq "${rule} | ${sel} | .alert" <<<"$out" | wc -l | tr -d ' ')
             [ "$n" = "1" ] || fail "alert ${name} (${sev}): expected exactly one rule, found ${n}"
             [ -n "$(yq "${rule} | ${sel} | .for // \"\"" <<<"$out")" ] || fail "alert ${name} (${sev}): no for: duration"
-            yq "${rule} | ${sel} | .annotations.runbook_url // \"\"" <<<"$out" \
-              | grep -q '^https://github.com/Sandeep-RN/oci-k8s-gitops-demo/blob/main/docs/runbooks/' \
+            url=$(yq "${rule} | ${sel} | .annotations.runbook_url // \"\"" <<<"$out")
+            grep -q '^https://github.com/Sandeep-RN/oci-k8s-gitops-demo/blob/main/docs/runbooks/' <<<"$url" \
               || fail "alert ${name} (${sev}): runbook_url missing or not a demo runbook link"
           done
           # The scrape: a ServiceMonitor for the cert-manager controller that keeps the
@@ -686,7 +692,8 @@ jobs:
             for name in $names; do
               ing="select(.kind == \"Ingress\" and .metadata.name == \"${name}\")"
               a() { yq "${ing} | .metadata.annotations[\"$1\"] // \"\"" <<<"$out"; }
-              has_mw() { tr ',' '\n' <<<"$(a traefik.ingress.kubernetes.io/router.middlewares)" | tr -d ' ' | grep -qFx -- "$(ref "$1")"; }
+              mws=$(tr ',' '\n' <<<"$(a traefik.ingress.kubernetes.io/router.middlewares)" | tr -d ' ')
+              has_mw() { grep -qFx -- "$(ref "$1")" <<<"$mws"; }
               [ "$(yq "${ing} | .spec.ingressClassName" <<<"$out")" = "traefik" ] || fail "${name}: ingressClassName is not traefik"
               [ "$(a traefik.ingress.kubernetes.io/router.entrypoints)" = "websecure" ] || fail "${name}: must use the websecure entrypoint only"
               [ "$(a external-dns.alpha.kubernetes.io/cloudflare-proxied)" = "false" ] || fail "${name}: must be DNS only (cloudflare-proxied \"false\")"
@@ -865,8 +872,9 @@ jobs:
               ing="select(.kind == \"Ingress\" and .metadata.name == \"${name}\")"
               a() { yq "${ing} | .metadata.annotations[\"$1\"] // \"\"" <<<"$out"; }
               [ "$(yq "${ing} | .spec.ingressClassName" <<<"$out")" = "traefik" ] || fail "${name}: ingressClassName is not traefik"
-              tr ',' '\n' <<<"$(a traefik.ingress.kubernetes.io/router.middlewares)" | tr -d ' ' | grep -qFx -- "$ref" || fail "${name}: rate-limit Middleware (${ref}) is not attached"
-              tr ',' '\n' <<<"$(a traefik.ingress.kubernetes.io/router.middlewares)" | tr -d ' ' | grep -qFx -- "$hsts_ref" || fail "${name}: hsts Middleware (${hsts_ref}) is not attached"
+              mws=$(tr ',' '\n' <<<"$(a traefik.ingress.kubernetes.io/router.middlewares)" | tr -d ' ')
+              grep -qFx -- "$ref" <<<"$mws" || fail "${name}: rate-limit Middleware (${ref}) is not attached"
+              grep -qFx -- "$hsts_ref" <<<"$mws" || fail "${name}: hsts Middleware (${hsts_ref}) is not attached"
               # Production only: a staging certificate is not browser-trusted,
               # and HSTS on an untrusted certificate locks visitors out (demo #90).
               [ "$(a cert-manager.io/cluster-issuer)" = "letsencrypt-production" ] || fail "${name}: not issued by letsencrypt-production"
