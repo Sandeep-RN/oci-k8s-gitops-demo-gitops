@@ -1,7 +1,7 @@
 # Platform-owned guardrails for the on-call assistant tenant (ADR 0025): its
-# Namespace, ResourceQuota, LimitRange and PriorityClass. Project "default"
-# because the PriorityClass is cluster-scoped; the tenant's own Application
-# (#195) runs in project "oncall", which may not create any of these.
+# Namespace, ResourceQuota, LimitRange and PriorityClass. Project "platform"
+# (demo #282): the PriorityClass is cluster-scoped, and the tenant's own
+# Application (#195) runs in project "oncall", which may not create any of these.
 #
 # No resources-finalizer on purpose (unlike link-shortener): deleting or pruning
 # this Application must leave the quota in place. A cap that disappears with its
@@ -16,7 +16,7 @@ metadata:
     # which must start only once the quota and defaults exist.
     argocd.argoproj.io/sync-wave: "0"
 spec:
-  project: default
+  project: platform
   source:
     repoURL: https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
     targetRevision: main
