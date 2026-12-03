@@ -24,4 +24,4 @@ configMapGenerator:
 # image runs the app and the index CronJob.
 images:
   - name: ghcr.io/sandeep-rn/oncall-assistant
-    newTag: 337e81c93b90e89d04e86269e52f1624d7c62a8c
+    newTag: 5ba4a0f6ecffe673a96d734c34742e9080b0ea79
