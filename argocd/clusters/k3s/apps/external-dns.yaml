@@ -17,8 +17,8 @@ metadata:
     # After sealed-secrets (wave -1), which decrypts the token.
     argocd.argoproj.io/sync-wave: "0"
 spec:
-  # "default", not "demo": it creates a ClusterRole to read Ingresses.
-  project: default
+  # Platform project (demo #282), not "demo": it creates a ClusterRole to read Ingresses.
+  project: platform
   sources:
     - repoURL: https://kubernetes-sigs.github.io/external-dns/
       chart: external-dns
