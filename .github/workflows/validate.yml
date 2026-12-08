@@ -119,8 +119,9 @@ jobs:
           # Platform apps still in `default`. The pull request that changes an
           # app's spec.project also deletes its name here, so a moved app cannot
           # drift back. Their objects are already checked against `platform`.
-          NOT_YET_MOVED: >-
-            traefik-config
+          # Empty since C10-8 (demo #282): every platform app has moved. The
+          # mechanism stays; the script below handles an empty list.
+          NOT_YET_MOVED: ""
         run: |
           set -euo pipefail
           shopt -s nullglob
