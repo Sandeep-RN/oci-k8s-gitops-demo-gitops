@@ -31,6 +31,43 @@ jobs:
       ALERTMANAGER_SHA256: 265b9d1e55ef0d5306a436018af6d2b686c2ce051f03d968f7464ecb1372a7e8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Two commits: on a pull_request the checkout is the merge of the PR into its base,
+          # so HEAD^1 is the base and HEAD^1..HEAD is exactly what the PR changes.
+          fetch-depth: 2
+
+      # Demo #282 (decision D3): an auto-merging image-bump PR may change one image tag line
+      # and nothing else. Runs as a step of the existing `validate` job on purpose: that job
+      # is the required check, so this needs no branch-protection change.
+      #
+      # Limits, stated plainly:
+      #  - Trigger is `pull_request`, so the workflow and scripts that run are the PR's own
+      #    versions. A PR that edits this file or the script can switch the check off. For a
+      #    bump PR that is blocked by two things: this check refuses any bump PR that touches
+      #    them, and GitHub refuses a push that changes .github/workflows from a token without
+      #    the Workflows permission (to be confirmed for the bump app's token, not tested here).
+      #    `pull_request_target` would run the base branch's copy, but it runs with write
+      #    context on untrusted input; not used. A separate API-only workflow is the option if
+      #    the first guard turns out not to hold.
+      #  - A PR with neither the tag-bump label nor a bump/ branch is not limited. Both are
+      #    chosen by whoever opens the PR, so this check cannot stop a token that opens an
+      #    ordinary-looking PR and enables auto-merge. That needs the identity rule decided
+      #    with C9 (approval required, bump app on the bypass list).
+      #  - Values from the PR (branch, labels) go in through env, never into the script text.
+      - name: Limit what a tag-bump PR may change (demo 282)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BRANCH: ${{ github.head_ref }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          # Fail closed if the checkout is not the PR merge commit (two parents).
+          parents=$(git rev-list --parents -n 1 HEAD)
+          [ "$(wc -w <<<"$parents")" -eq 3 ] || { echo "FAIL: expected a merge commit, got: ${parents}" >&2; exit 1; }
+          scripts/check-bump-scope.sh HEAD^1 HEAD "${PR_BRANCH}" "${PR_LABELS}"
+
+      - name: Test the bump scope check (demo 282)
+        run: scripts/test-check-bump-scope.sh
 
       - name: Install kubeconform (checksum verified)
         run: |
