@@ -9,9 +9,7 @@ metadata:
 spec:
   # One replica: no failover target on a single node, and nothing to protect
   # that a re-index cannot rebuild.
-  # TEMPORARY (demo #223): 0 for a planned outage measurement. Revert with the
-  # second pull request; the data volume is kept.
-  replicas: 0
+  replicas: 1
   serviceName: postgres
   selector:
     matchLabels:
