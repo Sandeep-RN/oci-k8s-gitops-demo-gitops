@@ -21,9 +21,9 @@ metadata:
     # After sealed-secrets (wave -1), which decrypts the public IP.
     argocd.argoproj.io/sync-wave: "0"
 spec:
-  # "default", not "demo": it writes to kube-system, which the workload
+  # Platform project (demo #282), not "demo": it writes to kube-system, which the workload
   # project deliberately forbids.
-  project: default
+  project: platform
   source:
     repoURL: https://github.com/Sandeep-RN/oci-k8s-gitops-demo-gitops.git
     targetRevision: main
