@@ -9,8 +9,8 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  # "default", not "demo": it creates CRDs and ClusterRoles.
-  project: default
+  # Platform project (demo #282), not "demo": it creates CRDs and ClusterRoles.
+  project: platform
   sources:
     - repoURL: https://charts.jetstack.io
       chart: cert-manager
