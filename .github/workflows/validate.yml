@@ -120,7 +120,7 @@ jobs:
           # app's spec.project also deletes its name here, so a moved app cannot
           # drift back. Their objects are already checked against `platform`.
           NOT_YET_MOVED: >-
-            cert-manager monitoring sealed-secrets traefik-config
+            cert-manager monitoring traefik-config
         run: |
           set -euo pipefail
           shopt -s nullglob
