@@ -22,8 +22,10 @@
 # `kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalTrafficPolicy}'`.
 #
 # Proven live on 2026-11-12 UTC (demo #115): a burst of 600 requests from one
-# client got 282 x 429. Not run yet: the check that a second client still gets
-# 200 during the burst.
+# client got 282 x 429. The second-client check ran on 2026-11-21 (demo #115,
+# docs/evidence/k3s-live-checks-2026-11-21.md in the demo repo): a phone on
+# mobile data loaded the normal page every time (about 12 to 20 reloads) while a
+# laptop was throttled (1410 x 429 over the run).
 # Buckets are in memory in the single Traefik pod; a second replica would double
 # the effective limit. IPv6 clients can rotate within their /64.
 apiVersion: traefik.io/v1alpha1

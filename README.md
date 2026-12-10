@@ -8,9 +8,9 @@ manifests were removed in [#182](https://github.com/Sandeep-RN/oci-k8s-gitops-de
 Once ArgoCD runs, **nothing is applied by hand with
 kubectl**: change manifests here and let ArgoCD sync.
 
-> **Status (2026-11-13):** k3s serves
-> [demo.sandeeprn.in](https://demo.sandeeprn.in/) with 10 ArgoCD Applications
-> (the root `root-k3s` and 9 children). It runs:
+> **Status (2026-12-10):** k3s serves
+> [demo.sandeeprn.in](https://demo.sandeeprn.in/) with 12 ArgoCD Applications
+> (the root `root-k3s` and 11 children). It runs:
 > - k3s's bundled Traefik on the node's public IP through ServiceLB with
 >   `externalTrafficPolicy: Local`, so there is no load balancer (ADR 0022);
 > - cert-manager with a Let's Encrypt production certificate, and external-dns;
@@ -18,18 +18,23 @@ kubectl**: change manifests here and let ArgoCD sync.
 > - the link shortener with PostgreSQL (sealed credentials, token-gated link
 >   creation);
 > - kube-prometheus-stack with the redirect SLO and burn-rate alerts to Discord;
-> - the in-cluster redirect probe;
-> - nightly database backups to Object Storage.
+> - the in-cluster redirect probe, through the blackbox exporter;
+> - nightly database backups to Object Storage;
+> - the on-call assistant tenant at [ask.sandeeprn.in](https://ask.sandeeprn.in)
+>   (AppProject `oncall`, ADR 0025), with its namespace cap in the separate
+>   `oncall-assistant-guardrails` app (project `platform`).
 >
 > Operating the edge:
 > [edge runbook](https://github.com/Sandeep-RN/oci-k8s-gitops-demo/blob/main/docs/runbooks/edge.md).
 
-Part of a three-repo project. The
+Part of a four-repo project. The
 [architecture document](https://github.com/Sandeep-RN/oci-k8s-gitops-demo/blob/main/docs/architecture.md),
 ADRs and the issue tracker live in
 [oci-k8s-gitops-demo](https://github.com/Sandeep-RN/oci-k8s-gitops-demo);
 application code and CI live in
-[oci-k8s-gitops-demo-app](https://github.com/Sandeep-RN/oci-k8s-gitops-demo-app).
+[oci-k8s-gitops-demo-app](https://github.com/Sandeep-RN/oci-k8s-gitops-demo-app);
+the AI on-call assistant's code lives in
+[oncall-assistant](https://github.com/Sandeep-RN/oncall-assistant).
 
 ## Layout
 
@@ -58,7 +63,9 @@ monitoring/<cluster>/          objects the chart does not create (Grafana admin 
 scripts/                       seal-link-tokens.sh, seal-cloudflare-token.sh,
                                seal-traefik-public-ip.sh, seal-oncall-secrets.sh and
                                seal-demo-tokens.sh (sealing needs no cluster access);
-                               test-oncall-roles.sh (role SQL on a real Postgres, run in CI)
+                               test-oncall-roles.sh (role SQL on a real Postgres, run in CI);
+                               check-bump-scope.sh limits an automated image-bump PR to its one
+                               image tag line (demo #282), tested by test-check-bump-scope.sh
 tests/prometheus/              promtool unit tests for the alert rules (run in CI)
 .github/workflows/             validate (kubeconform, Helm render, promtool, amtool), gitleaks
 ```
@@ -68,9 +75,9 @@ tests/prometheus/              promtool unit tests for the alert rules (run in C
 An AppProject limits which repositories, namespaces and kinds an Application may
 use: `demo` (the link shortener), `oncall` (the assistant) and `platform`
 (controllers, edge config, the tenant's guardrails). Only the root and Argo CD's
-own Application stay in the unrestricted `default`. The other platform apps are
-moving into `platform` one at a time (demo
-[#282](https://github.com/Sandeep-RN/oci-k8s-gitops-demo/issues/282)).
+own Application stay in the unrestricted `default`. The move of the other
+platform apps into `platform` finished on 2026-12-08 (ADR 0028 in the demo repo;
+demo [#282](https://github.com/Sandeep-RN/oci-k8s-gitops-demo/issues/282)).
 
 The `validate` workflow pins all three projects, allows no other, and checks every
 object an app renders (CRDs and Helm hooks included) against its project. So:
